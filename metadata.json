@@ -1,0 +1,6 @@
+{
+  "name": "Guía IA Sector Público · LabGob Chile",
+  "description": "Plataforma interactiva paso a paso para implementar proyectos de inteligencia artificial de valor público, con matrices de diagnóstico, asistente RAG basado en la guía CEPAL y recomendaciones personalizadas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
