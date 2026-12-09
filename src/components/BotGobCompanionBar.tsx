@@ -46,7 +46,7 @@ export const BotGobCompanionBar: React.FC<BotGobCompanionBarProps> = ({
       aria-label="Asesor paso a paso BotGob"
       className="bg-white border border-[#0F4C81]/25 rounded-lg p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,76,129,0.05)]"
     >
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="flex flex-col gap-3.5">
         <div className="flex items-start gap-3.5 min-w-0">
           {/* Crisp institutional BotGob emblem */}
           <div
@@ -107,7 +107,7 @@ export const BotGobCompanionBar: React.FC<BotGobCompanionBarProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 sm:pl-[54px]">
           <button
             type="button"
             aria-pressed={botGobEnabled}
