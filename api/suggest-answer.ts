@@ -1,4 +1,4 @@
-import { processSuggestAnswer } from '../server/aiService';
+import { processSuggestAnswer } from '../server/aiService.js';
 
 export async function POST(request: Request): Promise<Response> {
   let payload: unknown;

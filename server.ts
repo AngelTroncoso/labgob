@@ -6,7 +6,7 @@ import {
   processRagChat,
   processRecommendations,
   processSuggestAnswer,
-} from './server/aiService';
+} from './server/aiService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

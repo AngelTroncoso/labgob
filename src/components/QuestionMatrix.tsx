@@ -16,6 +16,7 @@ import {
 } from '../data/guideData';
 import { anonymizePII, detectPotentialPII } from '../utils/selfCompliance';
 import type { CustomRagChunk } from '../utils/customRag';
+import { postJson } from '../utils/apiClient';
 
 interface QuestionMatrixProps {
   step: GuideStep;
@@ -123,24 +124,17 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
     setLoadingQuestionIds((prev) => ({ ...prev, [question.id]: true }));
 
     try {
-      const res = await fetch('/api/suggest-answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<{ suggestedText: string }>(
+        '/api/suggest-answer',
+        {
           stepNumber: step.number,
           questionId: question.id,
           answers: currentAnswers,
           customChunks,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          data.error || 'No se pudo generar la respuesta sugerida.'
-        );
-      }
+        }
+      );
       onChangeAnswer(question.id, data.suggestedText, 'ai');
-      return data.suggestedText as string;
+      return data.suggestedText;
     } catch (err) {
       setSuggestionError(
         err instanceof Error

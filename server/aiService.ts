@@ -3,16 +3,16 @@ import {
   GUIDE_STEPS,
   RAG_CHUNKS,
   type AnswersMap,
-} from '../src/data/guideData';
+} from '../src/data/guideData.js';
 import {
   buildUserContextSummary,
   computeProgressMetrics,
-} from '../src/utils/rag';
+} from '../src/utils/rag.js';
 import {
   retrieveCombinedChunks,
   retrieveCustomChunks,
   type CustomRagChunk,
-} from '../src/utils/customRag';
+} from '../src/utils/customRag.js';
 
 export interface ServiceResult {
   status: number;
@@ -82,25 +82,35 @@ export function extractGeminiError(err: unknown): {
   message: string;
 } {
   const raw = err instanceof Error ? err.message : String(err);
+  console.error('[AI Service Error]', raw);
+
   if (raw.includes('GEMINI_API_KEY')) {
     return { status: 503, message: raw };
   }
   if (
     raw.includes('403') ||
     raw.includes('PERMISSION_DENIED') ||
-    raw.includes('API_KEY_INVALID')
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('API key not valid')
   ) {
     return {
       status: 403,
       message:
-        'Acceso denegado a la API de Gemini. Verifique la variable GEMINI_API_KEY en el servidor (Vercel Environment Variables o Settings > Secrets).',
+        'Clave API de Gemini inválida o sin permisos. Verifica GEMINI_API_KEY en Vercel (Project Settings → Environment Variables) o Settings → Secrets.',
+    };
+  }
+  if (raw.includes('404') || raw.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      message:
+        'Modelo de IA no disponible para esta clave. Configura GEMINI_MODEL en Vercel (por ejemplo gemini-2.5-flash o gemini-3.1-flash-lite) o verifica tu proyecto en Google AI Studio.',
     };
   }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
       message:
-        'Límite de solicitudes alcanzado temporalmente. Intente nuevamente en unos segundos.',
+        'Límite de solicitudes alcanzado temporalmente en el nivel gratuito. Intente nuevamente en unos segundos.',
     };
   }
   if (raw.includes('503') || raw.includes('UNAVAILABLE')) {

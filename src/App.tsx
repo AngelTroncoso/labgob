@@ -23,6 +23,7 @@ import {
   type AttachedDocument,
 } from './utils/customRag';
 import { anonymizePII, type RagFeedbackEntry } from './utils/selfCompliance';
+import { postJson } from './utils/apiClient';
 import { HeaderBar, type ActiveTab } from './components/HeaderBar';
 import { LabGobLogo } from './components/LabGobLogo';
 import { StepSidebar } from './components/StepSidebar';
@@ -212,18 +213,11 @@ export default function App() {
 
     setRecsLoading(true);
     try {
-      const res = await fetch('/api/recommendations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers, customChunks }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(
-          data.error || 'No se pudieron generar las 7 recomendaciones.'
-        );
-      }
-      setRecommendations(data.recommendations as FinalRecommendation[]);
+      const data = await postJson<{ recommendations: FinalRecommendation[] }>(
+        '/api/recommendations',
+        { answers, customChunks }
+      );
+      setRecommendations(data.recommendations);
     } catch (err) {
       setRecsError(
         err instanceof Error

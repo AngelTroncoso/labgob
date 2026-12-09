@@ -1,4 +1,4 @@
-import { processRagChat } from '../server/aiService';
+import { processRagChat } from '../server/aiService.js';
 
 export async function POST(request: Request): Promise<Response> {
   let payload: unknown;

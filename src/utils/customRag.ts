@@ -1,6 +1,6 @@
-import type { RagChunk } from '../data/guideData';
-import { retrieveRelevantChunks, tokenize } from './rag';
-import { detectPotentialPII } from './selfCompliance';
+import type { RagChunk } from '../data/guideData.js';
+import { retrieveRelevantChunks, tokenize } from './rag.js';
+import { detectPotentialPII } from './selfCompliance.js';
 
 export interface CustomRagChunk {
   id: string;

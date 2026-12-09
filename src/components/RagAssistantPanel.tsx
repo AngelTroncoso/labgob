@@ -24,6 +24,7 @@ import {
   type CustomRagChunk,
 } from '../utils/customRag';
 import { extractTextFromBrowserFile } from '../utils/extractFileText';
+import { postJson } from '../utils/apiClient';
 
 interface Citation {
   id: string;
@@ -143,10 +144,9 @@ export const RagAssistantPanel: React.FC<RagAssistantPanelProps> = ({
     setIsLoading(true);
 
     try {
-      const res = await fetch('/api/rag-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<{ answer: string; citations?: Citation[] }>(
+        '/api/rag-chat',
+        {
           message: trimmed,
           history: nextHistory
             .filter((m) => m.id !== 'welcome')
@@ -154,13 +154,8 @@ export const RagAssistantPanel: React.FC<RagAssistantPanelProps> = ({
           activeStepNumber: activeStep.number,
           answers,
           customChunks,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'No se pudo obtener respuesta del bot.');
-      }
+        }
+      );
 
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,

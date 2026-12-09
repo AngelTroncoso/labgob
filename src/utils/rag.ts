@@ -4,7 +4,7 @@ import type {
   GuideStep,
   PhaseId,
   RagChunk,
-} from '../data/guideData';
+} from '../data/guideData.js';
 
 const SPANISH_STOPWORDS = new Set([
   'de',

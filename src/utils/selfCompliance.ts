@@ -1,4 +1,4 @@
-import type { AnswersMap, GuideStep, PhaseId, RagChunk } from '../data/guideData';
+import type { AnswersMap, GuideStep, PhaseId, RagChunk } from '../data/guideData.js';
 
 export interface PiiFinding {
   type: 'rut' | 'email' | 'phone';
