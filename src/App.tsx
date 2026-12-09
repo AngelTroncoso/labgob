@@ -59,6 +59,9 @@ export default function App() {
   const [mobileRagOpen, setMobileRagOpen] = useState(false);
   const [ragFeedback, setRagFeedback] = useState<RagFeedbackEntry[]>([]);
   const [manualChecks, setManualChecks] = useState<Record<string, boolean>>({});
+  const [pendingFocusQuestionId, setPendingFocusQuestionId] = useState<
+    string | null
+  >(null);
 
   const customChunks = useMemo(
     () => attachedDocs.flatMap((doc) => doc.chunks),
@@ -249,6 +252,19 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function handleJumpToMissingQuestion(
+    stepNumber: number,
+    questionId: string
+  ) {
+    setPhaseFilter('all');
+    setCompletionFilter('all');
+    setSearchQuery('');
+    setActiveStepNumber(stepNumber);
+    setActiveTab('workspace');
+    setMobileRagOpen(false);
+    setPendingFocusQuestionId(questionId);
+  }
+
   const hasSessionData =
     metrics.answeredCount > 0 ||
     attachedDocs.length > 0 ||
@@ -364,8 +380,14 @@ export default function App() {
 
             <QuestionMatrix
               step={activeStep}
+              allSteps={GUIDE_STEPS}
               answers={answers}
               customChunks={customChunks}
+              totalAnswered={metrics.answeredCount}
+              totalQuestions={metrics.totalQuestions}
+              pendingFocusQuestionId={pendingFocusQuestionId}
+              onClearPendingFocus={() => setPendingFocusQuestionId(null)}
+              onJumpToMissingQuestion={handleJumpToMissingQuestion}
               onChangeAnswer={handleChangeAnswer}
               onClearAnswer={handleClearAnswer}
               onSelectStep={handleSelectStep}

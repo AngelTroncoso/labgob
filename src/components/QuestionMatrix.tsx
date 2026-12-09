@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -7,21 +7,36 @@ import {
   CircleDashed,
   RotateCcw,
   ShieldAlert,
+  CornerDownLeft,
+  ArrowRight,
+  X,
 } from 'lucide-react';
 import {
   GUIDE_PHASES,
   type AnswersMap,
   type GuideStep,
   type MatrixQuestion,
+  type MatrixSection,
 } from '../data/guideData';
 import { anonymizePII, detectPotentialPII } from '../utils/selfCompliance';
 import type { CustomRagChunk } from '../utils/customRag';
 import { postJson } from '../utils/apiClient';
+import {
+  buildInstantBotGobDraft,
+  findNextMissingQuestion,
+} from '../utils/botGob';
+import { BotGobCompanionBar } from './BotGobCompanionBar';
 
 interface QuestionMatrixProps {
   step: GuideStep;
+  allSteps: GuideStep[];
   answers: AnswersMap;
   customChunks: CustomRagChunk[];
+  totalAnswered: number;
+  totalQuestions: number;
+  pendingFocusQuestionId: string | null;
+  onClearPendingFocus: () => void;
+  onJumpToMissingQuestion: (stepNumber: number, questionId: string) => void;
   onChangeAnswer: (questionId: string, text: string, source: 'user' | 'ai') => void;
   onClearAnswer: (questionId: string) => void;
   onSelectStep: (stepNumber: number) => void;
@@ -29,18 +44,26 @@ interface QuestionMatrixProps {
   totalSteps: number;
 }
 
+interface ProposalState {
+  text: string;
+  tip: string;
+  sourceLabel: string;
+  isAiRefined: boolean;
+  contextKey: string;
+}
+
 const MATURITY_GRID = [
   {
     product: 'Entorno real (TRL 7–9)',
     cells: [
       {
-        label: 'Operación riesgosa',
-        value: 'Inmaduro · Operación Riesgosa',
+        label: 'Despliegue imprudente',
+        value: 'Inmaduro · Despliegue Imprudente',
         tone: 'text-red-700 bg-red-50/70 border-red-200',
       },
       {
-        label: 'Operación controlada',
-        value: 'Madurez media · Operación Controlada',
+        label: 'Despliegue cauteloso',
+        value: 'Madurez media · Despliegue Cauteloso',
         tone: 'text-amber-800 bg-amber-50/70 border-amber-200',
       },
       {
@@ -94,17 +117,41 @@ const MATURITY_GRID = [
 
 export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
   step,
+  allSteps,
   answers,
   customChunks,
+  totalAnswered,
+  totalQuestions,
+  pendingFocusQuestionId,
+  onClearPendingFocus,
+  onJumpToMissingQuestion,
   onChangeAnswer,
   onClearAnswer,
   onSelectStep,
   onFinishAndRecommend,
   totalSteps,
 }) => {
-  const [loadingQuestionIds, setLoadingQuestionIds] = useState<Record<string, boolean>>({});
+  const [loadingQuestionIds, setLoadingQuestionIds] = useState<
+    Record<string, boolean>
+  >({});
   const [bulkLoading, setBulkLoading] = useState(false);
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
+
+  // BotGob interactive step-by-step focus & Enter autocomplete state
+  const [botGobEnabled, setBotGobEnabled] = useState(true);
+  const [focusedQuestionId, setFocusedQuestionId] = useState<string | null>(
+    null
+  );
+  const [dismissedQuestionId, setDismissedQuestionId] = useState<string | null>(
+    null
+  );
+  const [lastAcceptedId, setLastAcceptedId] = useState<string | null>(null);
+  const [aiRefiningId, setAiRefiningId] = useState<string | null>(null);
+  const [proposals, setProposals] = useState<Record<string, ProposalState>>({});
+
+  const focusedIdRef = useRef<string | null>(null);
+  focusedIdRef.current = focusedQuestionId;
+  const aiDebounceTimerRef = useRef<number | null>(null);
 
   const phase = GUIDE_PHASES.find((p) => p.id === step.phaseId);
 
@@ -115,6 +162,178 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
   const emptyQuestions = allQuestions.filter(
     (q) => (answers[q.id]?.text ?? '').trim().length === 0
   );
+
+  const contextFingerprint = useMemo(
+    () => `${totalAnswered}:${customChunks.length}`,
+    [totalAnswered, customChunks.length]
+  );
+
+  const nextTarget = useMemo(
+    () =>
+      findNextMissingQuestion(
+        allSteps,
+        answers,
+        step.number,
+        focusedQuestionId ?? lastAcceptedId ?? undefined
+      ),
+    [allSteps, answers, step.number, focusedQuestionId, lastAcceptedId]
+  );
+
+  // Focus & scroll to pending target question when navigating via BotGob
+  useEffect(() => {
+    if (!pendingFocusQuestionId) return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(
+        `field-${pendingFocusQuestionId}`
+      ) as HTMLTextAreaElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+      onClearPendingFocus();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [pendingFocusQuestionId, step.number, onClearPendingFocus]);
+
+  // Cleanup debounce timer on unmount or step change
+  useEffect(() => {
+    return () => {
+      if (aiDebounceTimerRef.current !== null) {
+        window.clearTimeout(aiDebounceTimerRef.current);
+      }
+    };
+  }, [step.number]);
+
+  function ensureProposalForField(
+    section: MatrixSection,
+    question: MatrixQuestion
+  ): ProposalState {
+    const existing = proposals[question.id];
+    if (existing && existing.contextKey === contextFingerprint) {
+      return existing;
+    }
+    const instant = buildInstantBotGobDraft(
+      step,
+      section,
+      question,
+      answers,
+      customChunks
+    );
+    const created: ProposalState = {
+      text: instant.draftText,
+      tip: instant.friendlyTip,
+      sourceLabel: instant.sourceLabel,
+      isAiRefined: false,
+      contextKey: contextFingerprint,
+    };
+    setProposals((prev) => ({ ...prev, [question.id]: created }));
+    return created;
+  }
+
+  async function refineProposalWithGemini(
+    question: MatrixQuestion,
+    currentAnswers: AnswersMap,
+    surfaceErrors: boolean
+  ) {
+    setAiRefiningId(question.id);
+    if (surfaceErrors) {
+      setSuggestionError(null);
+    }
+    try {
+      const data = await postJson<{ suggestedText: string }>(
+        '/api/suggest-answer',
+        {
+          stepNumber: step.number,
+          questionId: question.id,
+          answers: currentAnswers,
+          customChunks,
+        }
+      );
+      setProposals((prev) => {
+        const current = prev[question.id];
+        return {
+          ...prev,
+          [question.id]: {
+            text: data.suggestedText,
+            tip: current?.tip ?? `Para completar «${question.code} ${question.label}»: ${question.hint}`,
+            sourceLabel: 'Propuesta BotGob IA · Gemini + Guía CEPAL',
+            isAiRefined: true,
+            contextKey: contextFingerprint,
+          },
+        };
+      });
+    } catch (err) {
+      if (surfaceErrors) {
+        setSuggestionError(
+          err instanceof Error
+            ? err.message
+            : 'No fue posible consultar otra idea a Gemini en este momento.'
+        );
+      }
+    } finally {
+      setAiRefiningId((prev) => (prev === question.id ? null : prev));
+    }
+  }
+
+  function handleFieldFocus(
+    section: MatrixSection,
+    question: MatrixQuestion,
+    isFilled: boolean
+  ) {
+    setFocusedQuestionId(question.id);
+    if (dismissedQuestionId === question.id) {
+      setDismissedQuestionId(null);
+    }
+    if (!botGobEnabled || isFilled) return;
+
+    const existing = ensureProposalForField(section, question);
+
+    if (aiDebounceTimerRef.current !== null) {
+      window.clearTimeout(aiDebounceTimerRef.current);
+    }
+
+    const hasContextForAi = totalAnswered > 0 || customChunks.length > 0;
+    if (hasContextForAi && !existing.isAiRefined) {
+      aiDebounceTimerRef.current = window.setTimeout(() => {
+        if (
+          focusedIdRef.current === question.id &&
+          (answers[question.id]?.text ?? '').trim().length === 0
+        ) {
+          void refineProposalWithGemini(question, answers, false);
+        }
+      }, 650);
+    }
+  }
+
+  function acceptBotGobProposal(
+    question: MatrixQuestion,
+    proposal: ProposalState,
+    advanceToNext: boolean
+  ) {
+    const nextAnswers: AnswersMap = {
+      ...answers,
+      [question.id]: {
+        text: proposal.text,
+        source: 'ai',
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    onChangeAnswer(question.id, proposal.text, 'ai');
+    setLastAcceptedId(question.id);
+    setDismissedQuestionId(null);
+
+    if (advanceToNext) {
+      const nextAfter = findNextMissingQuestion(
+        allSteps,
+        nextAnswers,
+        step.number,
+        question.id
+      );
+      if (nextAfter) {
+        onJumpToMissingQuestion(nextAfter.step.number, nextAfter.question.id);
+      }
+    }
+  }
 
   async function requestSuggestion(
     question: MatrixQuestion,
@@ -185,6 +404,22 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
       aria-label={`Paso ${step.number}: ${step.title}`}
       className="flex flex-col gap-6"
     >
+      {/* BotGob Step-by-Step Companion Bar */}
+      <BotGobCompanionBar
+        step={step}
+        answeredInStep={answeredInStep}
+        totalInStep={allQuestions.length}
+        totalAnswered={totalAnswered}
+        totalQuestions={totalQuestions}
+        nextTarget={nextTarget}
+        botGobEnabled={botGobEnabled}
+        onToggleBotGob={() => setBotGobEnabled((prev) => !prev)}
+        onJumpToTarget={(target) =>
+          onJumpToMissingQuestion(target.step.number, target.question.id)
+        }
+        onFinishAndRecommend={onFinishAndRecommend}
+      />
+
       {/* Step Header Card */}
       <div className="bg-white border border-slate-200 rounded-lg p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
@@ -339,6 +574,17 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
             const isSuggesting = Boolean(loadingQuestionIds[q.id]);
             const piiFindings = detectPotentialPII(textValue);
 
+            const activeProposal = proposals[q.id];
+            const showBotGobProposal =
+              botGobEnabled &&
+              !isFilled &&
+              focusedQuestionId === q.id &&
+              dismissedQuestionId !== q.id &&
+              Boolean(activeProposal?.text);
+            const isRefiningThisField = aiRefiningId === q.id;
+            const showNextNudge =
+              isFilled && lastAcceptedId === q.id && nextTarget !== null;
+
             return (
               <div key={q.id} className="p-5 sm:p-6 flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -360,7 +606,7 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
                       entry?.source === 'ai' ? (
                         <span className="inline-flex items-center gap-1 text-[#0F4C81] font-medium">
                           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Sugerida por IA</span>
+                          <span>Sugerida por BotGob / IA</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
@@ -401,10 +647,142 @@ export const QuestionMatrix: React.FC<QuestionMatrixProps> = ({
                   id={`field-${q.id}`}
                   rows={3}
                   value={textValue}
+                  onFocus={() => handleFieldFocus(section, q, isFilled)}
                   onChange={(e) => onChangeAnswer(q.id, e.target.value, 'user')}
-                  placeholder={q.placeholder}
-                  className="w-full text-sm text-slate-900 bg-slate-50/70 border border-slate-200 rounded-md px-3.5 py-2.5 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0F4C81] transition-colors"
+                  onKeyDown={(e) => {
+                    if (!showBotGobProposal || !activeProposal) return;
+                    if (
+                      (e.key === 'Enter' && !e.shiftKey) ||
+                      (e.key === 'Tab' && !e.shiftKey)
+                    ) {
+                      e.preventDefault();
+                      acceptBotGobProposal(
+                        q,
+                        activeProposal,
+                        e.key === 'Tab'
+                      );
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setDismissedQuestionId(q.id);
+                    }
+                  }}
+                  placeholder={
+                    botGobEnabled && !isFilled
+                      ? `Haz clic aquí para que BotGob proponga un borrador (Enter para aceptar)...`
+                      : q.placeholder
+                  }
+                  className={`w-full text-sm text-slate-900 border rounded-md px-3.5 py-2.5 leading-relaxed placeholder:text-slate-400 focus:outline-none focus:bg-white transition-colors ${
+                    showBotGobProposal
+                      ? 'bg-white border-[#0F4C81] ring-2 ring-[#0F4C81]/10'
+                      : 'bg-slate-50/70 border-slate-200 focus:border-[#0F4C81]'
+                  }`}
                 />
+
+                {/* BotGob Inline Focus Proposal Box */}
+                {showBotGobProposal && activeProposal && (
+                  <div
+                    role="region"
+                    aria-label={`Propuesta de BotGob para ${q.code}`}
+                    className="bg-[#0F4C81]/[0.035] border border-[#0F4C81]/25 rounded-md p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[#0F4C81]">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{activeProposal.sourceLabel}</span>
+                        {isRefiningThisField && (
+                          <span className="font-normal text-slate-500">
+                            · Afinando con Gemini...
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDismissedQuestionId(q.id)}
+                        aria-label={`Ocultar propuesta de BotGob para ${q.code}`}
+                        className="text-[11px] text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                        <span>Ocultar (Esc)</span>
+                      </button>
+                    </div>
+
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {activeProposal.tip}
+                    </p>
+
+                    <div className="bg-white border border-slate-200 rounded px-3 py-2 text-xs sm:text-[13px] text-slate-800 leading-relaxed whitespace-pre-line">
+                      {activeProposal.text}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            acceptBotGobProposal(q, activeProposal, false)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F4C81] hover:bg-[#0A3A63] rounded-md transition-colors cursor-pointer"
+                        >
+                          <CornerDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Autocompletar (Enter)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            acceptBotGobProposal(q, activeProposal, true)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] bg-white hover:bg-slate-50 border border-[#0F4C81]/30 rounded-md transition-colors cursor-pointer"
+                        >
+                          <span>Aceptar y seguir</span>
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {(totalAnswered > 0 || customChunks.length > 0) && (
+                        <button
+                          type="button"
+                          disabled={isRefiningThisField}
+                          onClick={() =>
+                            void refineProposalWithGemini(q, answers, true)
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C81] hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3 h-3" aria-hidden="true" />
+                          <span>
+                            {isRefiningThisField
+                              ? 'Generando idea...'
+                              : 'Pedir otra idea IA'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {showNextNudge && nextTarget && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/70 border border-emerald-200 rounded-md px-3 py-2 text-xs text-emerald-900">
+                    <span>
+                      BotGob aplicó el borrador. Puedes ajustarlo arriba o seguir al siguiente campo pendiente.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onJumpToMissingQuestion(
+                          nextTarget.step.number,
+                          nextTarget.question.id
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F4C81] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      <span>
+                        {nextTarget.step.number === step.number
+                          ? `Ir a ${nextTarget.question.code} ${nextTarget.question.label}`
+                          : `Seguir al Paso ${nextTarget.step.number} (${nextTarget.question.code})`}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
 
                 {piiFindings.length > 0 && (
                   <div
